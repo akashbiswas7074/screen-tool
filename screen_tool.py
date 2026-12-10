@@ -490,10 +490,8 @@ class ScreenToolWindow(QMainWindow):
         self.recording_worker.finished.connect(self._on_recording_finished)
         self.recording_worker.start()
 
-        self.hotkey_listener = HotkeyListener()
-        self.hotkey_listener.screenshot_requested.connect(self.open_snip_overlay)
-        self.hotkey_listener.recording_toggled.connect(self.toggle_recording)
-        self.hotkey_listener.start()
+        # Hotkeys handled by xbindkeys (Win+Shift+S, Win+Shift+R)
+        # No pynput listener needed here to avoid conflicts
 
         self.snip_overlay = None
 

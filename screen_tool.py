@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 # ============================================================
-# Screen Tool — Screenshot & Screen Recorder
-# Hotkeys: Win + Shift + S  →  Screenshot
+# Screen Tool — Windows-style Snipping Tool for Linux
+# Hotkeys: Win + Shift + S  →  Screenshot with snipping toolbar
 #          Win + Shift + R  →  Toggle Screen Recording
 # Auto-saves to ~/Pictures/Screenshots and ~/Videos/ScreenRecordings
 # Auto-copies to clipboard
-# Auto-starts on boot via systemd user service
 # ============================================================
 
 import sys
-import os
 import subprocess
 import time
 from datetime import datetime
@@ -18,11 +16,10 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QSystemTrayIcon, QMenu, QMessageBox,
-    QCheckBox, QGroupBox, QComboBox, QFrame, QRadioButton,
-    QButtonGroup, QScrollArea
+    QCheckBox, QGroupBox, QComboBox, QFrame, QButtonGroup
 )
-from PySide6.QtCore import Qt, QThread, Signal, QRect, QPoint, QSize
-from PySide6.QtGui import QIcon, QAction, QPainter, QColor, QPen, QBrush, QScreen
+from PySide6.QtCore import Qt, QThread, Signal, QRect, QPoint, QSize, QTimer
+from PySide6.QtGui import QIcon, QAction, QPainter, QColor, QPen, QBrush, QScreen, QCursor
 
 from PIL import ImageGrab
 import mss
@@ -82,7 +79,7 @@ def get_monitors():
     with mss.mss() as sct:
         for i, mon in enumerate(sct.monitors):
             if i == 0:
-                continue  # skip combined "all" monitor
+                continue
             monitors.append({
                 "index": i,
                 "width": mon["width"],
@@ -93,10 +90,11 @@ def get_monitors():
     return monitors
 
 
-# ---------- region selector overlay ----------
-class RegionSelector(QWidget):
-    """Fullscreen transparent overlay for selecting a screen region by dragging."""
-    region_selected = Signal(QRect)
+# ---------- Snipping Overlay (Windows-style) ----------
+class SnipOverlay(QWidget):
+    """Fullscreen overlay with Windows-style snipping toolbar."""
+    snip_completed = Signal(QRect, str)  # rect, mode
+    cancelled = Signal()
 
     def __init__(self):
         super().__init__()
@@ -112,26 +110,180 @@ class RegionSelector(QWidget):
         self._current = QPoint()
         self._selecting = False
         self._rect = QRect()
+        self._mode = "rect"  # rect, window, fullscreen
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.raise_()
-        self.activateWindow()
+        # Build the floating toolbar
+        self._build_toolbar()
+
+        # Timer to position toolbar at top center after show
+        QTimer.singleShot(100, self._position_toolbar)
+
+    def _build_toolbar(self):
+        self.toolbar = QFrame(self)
+        self.toolbar.setStyleSheet("""
+            QFrame {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #2d2d2d, stop:1 #1a1a1a);
+                border: 1px solid #404040;
+                border-radius: 6px;
+            }
+            QPushButton {
+                background: #3d3d3d;
+                color: #ffffff;
+                border: 1px solid #505050;
+                border-radius: 4px;
+                padding: 6px 12px;
+                font-size: 13px;
+                font-weight: bold;
+                min-width: 70px;
+            }
+            QPushButton:hover {
+                background: #4d4d4d;
+                border: 1px solid #606060;
+            }
+            QPushButton:pressed {
+                background: #0078d7;
+            }
+            QPushButton#btnClose {
+                background: #c42b1c;
+            }
+            QPushButton#btnClose:hover {
+                background: #e8453f;
+            }
+        """)
+        self.toolbar.setFixedSize(560, 50)
+
+        layout = QHBoxLayout(self.toolbar)
+        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setSpacing(8)
+
+        # Mode label
+        self.mode_label = QLabel("Snipping Tool")
+        self.mode_label.setStyleSheet("color: #ffffff; font-size: 13px; font-weight: bold; background: transparent; border: none;")
+        self.mode_label.setFixedWidth(130)
+        layout.addWidget(self.mode_label)
+
+        layout.addStretch()
+
+        # Rectangular snip button
+        self.btn_rect = QPushButton("📐 Rectangular")
+        self.btn_rect.setObjectName("btnRect")
+        self.btn_rect.clicked.connect(lambda: self._set_mode("rect"))
+        layout.addWidget(self.btn_rect)
+
+        # Window snip button
+        self.btn_window = QPushButton("🪟 Window")
+        self.btn_window.setObjectName("btnWindow")
+        self.btn_window.clicked.connect(lambda: self._set_mode("window"))
+        layout.addWidget(self.btn_window)
+
+        # Fullscreen snip button
+        self.btn_full = QPushButton("🖥️ Fullscreen")
+        self.btn_full.setObjectName("btnFull")
+        self.btn_full.clicked.connect(lambda: self._set_mode("fullscreen"))
+        layout.addWidget(self.btn_full)
+
+        # Close button
+        self.btn_close = QPushButton("✕ Close")
+        self.btn_close.setObjectName("btnClose")
+        self.btn_close.clicked.connect(self._cancel)
+        layout.addWidget(self.btn_close)
+
+        self.toolbar.hide()
+
+    def _position_toolbar(self):
+        # Center the toolbar at the top of the screen
+        screen_geom = QApplication.primaryScreen().geometry()
+        x = screen_geom.center().x() - self.toolbar.width() // 2
+        y = screen_geom.top() + 40
+        self.toolbar.move(x, y)
+        self.toolbar.show()
+        self.toolbar.raise_()
+        self.toolbar.activateWindow()
+
+    def _set_mode(self, mode):
+        self._mode = mode
+        self.mode_label.setText(f"Snipping Tool — {mode.title()}")
+        # Update button styles
+        for btn, m in [(self.btn_rect, "rect"), (self.btn_window, "window"), (self.btn_full, "fullscreen")]:
+            if m == mode:
+                btn.setStyleSheet("QPushButton { background: #0078d7; color: white; border: 1px solid #0078d7; font-weight: bold; }")
+            else:
+                btn.setStyleSheet("QPushButton { background: #3d3d3d; color: #ffffff; border: 1px solid #505050; }")
+
+        if mode == "fullscreen":
+            self._capture_fullscreen()
+        elif mode == "window":
+            self._capture_window()
+        # For "rect", wait for user to drag
+
+    def _capture_fullscreen(self):
+        self.hide()
+        QTimer.singleShot(100, lambda: self._do_capture_fullscreen())
+
+    def _do_capture_fullscreen(self):
+        screen = QApplication.primaryScreen().geometry()
+        rect = QRect(screen.left(), screen.top(), screen.width(), screen.height())
+        self.snip_completed.emit(rect, "fullscreen")
+
+    def _capture_window(self):
+        self.hide()
+        QTimer.singleShot(100, self._do_capture_window)
+
+    def _do_capture_window(self):
+        # Get the window under cursor
+        try:
+            result = subprocess.run(
+                ["xdotool", "getmouselocation", "--shell"],
+                capture_output=True, text=True, timeout=3
+            )
+            env = {}
+            for line in result.stdout.strip().splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k] = v
+            x = int(env.get("X", 0))
+            y = int(env.get("Y", 0))
+        except Exception:
+            x, y = 0, 0
+
+        # Get active window geometry
+        try:
+            result = subprocess.run(
+                ["xdotool", "getactivewindow", "getwindowgeometry", "--shell"],
+                capture_output=True, text=True, timeout=3
+            )
+            env = {}
+            for line in result.stdout.strip().splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k] = v
+            rect = QRect(
+                int(env.get("X", 0)), int(env.get("Y", 0)),
+                int(env.get("WIDTH", 800)), int(env.get("HEIGHT", 600))
+            )
+        except Exception:
+            rect = QRect(x - 200, y - 150, 400, 300)
+
+        self.snip_completed.emit(rect, "window")
+
+    def _cancel(self):
+        self.hide()
+        self.cancelled.emit()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        # Dark overlay
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 90))
 
-        # Semi-transparent dark overlay
-        painter.fillRect(self.rect(), QColor(0, 0, 0, 100))
-
-        if self._selecting or not self._rect.isNull():
-            # Clear the selected region
+        if self._mode == "rect" and (self._selecting or not self._rect.isNull()):
+            # Clear the selection area
             painter.setCompositionMode(QPainter.CompositionMode_Clear)
             painter.fillRect(self._rect, QColor(0, 0, 0, 0))
             painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
 
-            # Border around selection
+            # Border
             pen = QPen(QColor(0, 120, 215), 2)
             painter.setPen(pen)
             painter.setBrush(QBrush(QColor(0, 120, 215, 30)))
@@ -139,18 +291,20 @@ class RegionSelector(QWidget):
 
             # Size label
             if not self._rect.isNull():
-                label = f"{self._rect.width()} x {self._rect.height()}"
+                label = f"{self._rect.width()} × {self._rect.height()}"
                 painter.setPen(QColor(255, 255, 255))
                 painter.setBrush(QBrush(QColor(0, 120, 215, 200)))
+                tw = len(label) * 7 + 12
                 painter.drawRoundedRect(
-                    self._rect.x() + 5, self._rect.y() - 25,
-                    len(label) * 7 + 10, 20, 4, 4
+                    self._rect.x() + 5, self._rect.y() - 28, tw, 22, 4, 4
                 )
                 painter.drawText(
-                    self._rect.x() + 10, self._rect.y() - 10, label
+                    self._rect.x() + 10, self._rect.y() - 12, label
                 )
 
     def mousePressEvent(self, event):
+        if self._mode != "rect":
+            return
         if event.button() == Qt.LeftButton:
             self._start = event.pos()
             self._current = event.pos()
@@ -159,60 +313,45 @@ class RegionSelector(QWidget):
             self.update()
 
     def mouseMoveEvent(self, event):
-        if self._selecting:
-            self._current = event.pos()
-            self._rect = QRect(self._start, self._current).normalized()
-            self.update()
+        if self._mode != "rect" or not self._selecting:
+            return
+        self._current = event.pos()
+        self._rect = QRect(self._start, self._current).normalized()
+        self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self._selecting:
+        if self._mode != "rect" or not self._selecting:
+            return
+        if event.button() == Qt.LeftButton:
             self._selecting = False
             self._rect = QRect(self._start, self._current).normalized()
-            self.hide()
             if self._rect.width() > 5 and self._rect.height() > 5:
-                self.region_selected.emit(self._rect)
-            self.close()
+                self.hide()
+                QTimer.singleShot(100, lambda: self.snip_completed.emit(self._rect, "rect"))
+            else:
+                self._rect = QRect()
+                self.update()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
-            self.hide()
-            self.close()
+            self._cancel()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.raise_()
+        self.activateWindow()
+        self.setFocus(Qt.ActiveWindowFocusReason)
 
 
 # ---------- workers ----------
-class CaptureWorker(QThread):
-    """Base worker for screenshot / recording with optional region."""
+class ScreenshotWorker(QThread):
     finished = Signal(str, str)
 
     def __init__(self, mode="monitor", monitor_index=0, region=None):
         super().__init__()
-        self.mode = mode          # "full", "monitor", "region"
+        self.mode = mode
         self.monitor_index = monitor_index
-        self.region = region      # QRect or None
-
-    def _get_geometry(self):
-        """Return (left, top, width, height) for the capture area."""
-        monitors = get_monitors()
-        if self.mode == "full":
-            # Combined screenshot of all monitors via PIL
-            return None  # handled by caller using ImageGrab.grab()
-        elif self.mode == "region" and self.region is not None:
-            r = self.region
-            return (r.x(), r.y(), r.width(), r.height())
-        elif self.mode == "monitor":
-            if monitors and self.monitor_index < len(monitors):
-                m = monitors[self.monitor_index]
-                return (m["left"], m["top"], m["width"], m["height"])
-            # fallback to primary
-            screen = QApplication.primaryScreen().geometry()
-            return (screen.x(), screen.y(), screen.width(), screen.height())
-        else:
-            screen = QApplication.primaryScreen().geometry()
-            return (screen.x(), screen.y(), screen.width(), screen.height())
-
-
-class ScreenshotWorker(CaptureWorker):
-    finished = Signal(str, str)
+        self.region = region
 
     def run(self):
         try:
@@ -220,13 +359,18 @@ class ScreenshotWorker(CaptureWorker):
             filename = f"screenshot_{timestamp}.png"
             filepath = SCREENSHOT_DIR / filename
 
-            geom = self._get_geometry()
-            if geom is None:
-                # Full screen (all monitors) via PIL
+            if self.mode == "region" and self.region is not None:
+                r = self.region
+                img = ImageGrab.grab(bbox=(r.x(), r.y(), r.x() + r.width(), r.y() + r.height()))
+            elif self.mode == "full":
                 img = ImageGrab.grab()
             else:
-                left, top, width, height = geom
-                img = ImageGrab.grab(bbox=(left, top, left + width, top + height))
+                monitors = get_monitors()
+                if monitors and self.monitor_index < len(monitors):
+                    m = monitors[self.monitor_index]
+                    img = ImageGrab.grab(bbox=(m["left"], m["top"], m["left"] + m["width"], m["top"] + m["height"]))
+                else:
+                    img = ImageGrab.grab()
 
             img.save(filepath, "PNG")
             log(f"Screenshot saved: {filepath} ({img.size})")
@@ -313,7 +457,16 @@ class RecordingWorker(QThread):
         self.finished.emit(str(filepath), f"Recording saved: {filepath.name}")
 
     def _get_geometry(self):
-        return super()._get_geometry()
+        monitors = get_monitors()
+        if self.mode == "region" and self.region is not None:
+            r = self.region
+            return (r.x(), r.y(), r.width(), r.height())
+        elif self.mode == "monitor":
+            if monitors and self.monitor_index < len(monitors):
+                m = monitors[self.monitor_index]
+                return (m["left"], m["top"], m["width"], m["height"])
+        screen = QApplication.primaryScreen().geometry()
+        return (screen.x(), screen.y(), screen.width(), screen.height())
 
     def start_recording(self, mode="monitor", monitor_index=0, region=None):
         self.mode = mode
@@ -329,7 +482,7 @@ class RecordingWorker(QThread):
 class ScreenToolWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Screen Tool — Screenshot & Recorder")
+        self.setWindowTitle("Screen Tool — Snipping Tool")
         self.setMinimumSize(620, 520)
 
         self.recording_worker = RecordingWorker()
@@ -338,28 +491,28 @@ class ScreenToolWindow(QMainWindow):
         self.recording_worker.start()
 
         self.hotkey_listener = HotkeyListener()
-        self.hotkey_listener.screenshot_requested.connect(self.take_screenshot)
+        self.hotkey_listener.screenshot_requested.connect(self.open_snip_overlay)
         self.hotkey_listener.recording_toggled.connect(self.toggle_recording)
         self.hotkey_listener.start()
 
-        self.region_selector = None
-        self._pending_region_action = None  # "screenshot" or "recording"
+        self.snip_overlay = None
 
         self._build_ui()
         self._setup_tray()
 
-        self.statusBar().showMessage("Hotkeys: Win+Shift+S = Screenshot  |  Win+Shift+R = Record")
+        self.statusBar().showMessage("Hotkeys: Win+Shift+S = Snip  |  Win+Shift+R = Record")
 
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
 
-        title = QLabel("🖼️ Screen Tool")
-        title.setStyleSheet("font-size: 22px; font-weight: bold;")
+        title = QLabel("🖼️ Screen Tool — Snipping Tool")
+        title.setStyleSheet("font-size: 20px; font-weight: bold;")
         layout.addWidget(title)
 
-        subtitle = QLabel("Win + Shift + S  →  Screenshot  |  Win + Shift + R  →  Record\n"
+        subtitle = QLabel("Win + Shift + S  →  Open Snipping Tool (Windows-style)\n"
+                          "Win + Shift + R  →  Toggle Screen Recording\n"
                           "Everything auto-saves and auto-copies to clipboard")
         subtitle.setStyleSheet("color: #666; font-size: 13px;")
         layout.addWidget(subtitle)
@@ -367,7 +520,7 @@ class ScreenToolWindow(QMainWindow):
         layout.addSpacing(15)
 
         # Capture mode group
-        mode_group = QGroupBox("Capture Mode")
+        mode_group = QGroupBox("Screenshot Mode")
         mode_layout = QVBoxLayout(mode_group)
 
         self.mode_group_btns = QButtonGroup(self)
@@ -419,14 +572,14 @@ class ScreenToolWindow(QMainWindow):
         self.btn_ss.clicked.connect(lambda: self.capture_screenshot())
         btn_layout.addWidget(self.btn_ss)
 
-        self.btn_region_ss = QPushButton("🎯 Screenshot Region")
-        self.btn_region_ss.setMinimumHeight(42)
-        self.btn_region_ss.setStyleSheet(
+        self.btn_snip = QPushButton("🎯 Open Snipping Tool (Win+Shift+S)")
+        self.btn_snip.setMinimumHeight(42)
+        self.btn_snip.setStyleSheet(
             "QPushButton { background: #9C27B0; color: white; font-weight: bold; border-radius: 6px; padding: 10px; font-size: 14px; }"
             "QPushButton:hover { background: #7B1FA2; }"
         )
-        self.btn_region_ss.clicked.connect(lambda: self.capture_screenshot(region_mode=True))
-        btn_layout.addWidget(self.btn_region_ss)
+        self.btn_snip.clicked.connect(self.open_snip_overlay)
+        btn_layout.addWidget(self.btn_snip)
 
         layout.addLayout(btn_layout)
 
@@ -500,12 +653,26 @@ class ScreenToolWindow(QMainWindow):
         return self.cmb_monitor.currentData()
 
     # ---------- actions ----------
-    def capture_screenshot(self, region_mode=False):
-        if region_mode:
-            self._pending_region_action = "screenshot"
-            self._open_region_selector()
-            return
+    def open_snip_overlay(self):
+        """Open the Windows-style snipping overlay."""
+        if self.snip_overlay is not None:
+            self.snip_overlay.close()
+        self.snip_overlay = SnipOverlay()
+        self.snip_overlay.snip_completed.connect(self._on_snip_completed)
+        self.snip_overlay.cancelled.connect(self._on_snip_cancelled)
+        self.snip_overlay.showFullScreen()
+        self.statusBar().showMessage("Snipping Tool active — drag to select area, or press Esc to cancel")
 
+    def _on_snip_completed(self, rect: QRect, mode: str):
+        worker = ScreenshotWorker(mode="region", monitor_index=0, region=rect)
+        worker.finished.connect(self._on_screenshot_finished)
+        worker.start()
+        self.statusBar().showMessage("Capturing selected region...")
+
+    def _on_snip_cancelled(self):
+        self.statusBar().showMessage("Snipping cancelled", 3000)
+
+    def capture_screenshot(self):
         mode = self._get_selected_mode()
         mon_idx = self._get_selected_monitor_index()
         worker = ScreenshotWorker(mode=mode, monitor_index=mon_idx)
@@ -513,12 +680,12 @@ class ScreenToolWindow(QMainWindow):
         worker.start()
         self.statusBar().showMessage("Capturing screenshot...")
 
-    def toggle_recording(self, region_mode=False):
-        if region_mode:
-            self._pending_region_action = "recording"
-            self._open_region_selector()
-            return
+    def _on_screenshot_finished(self, path, message):
+        self.statusBar().showMessage(message, 5000)
+        if path:
+            self.tray.showMessage("Screenshot Saved", message, QSystemTrayIcon.Information, 3000)
 
+    def toggle_recording(self, region_mode=False):
         if self.recording_worker._recording:
             self.recording_worker.stop()
             self.btn_record.setText("⏺ Start Recording")
@@ -528,6 +695,9 @@ class ScreenToolWindow(QMainWindow):
             )
             self.lbl_rec_status.setText("Status: Stopping...")
         else:
+            if region_mode:
+                self.open_snip_overlay_for_recording()
+                return
             mode = self._get_selected_mode()
             mon_idx = self._get_selected_monitor_index()
             self.recording_worker.start_recording(mode=mode, monitor_index=mon_idx)
@@ -538,46 +708,33 @@ class ScreenToolWindow(QMainWindow):
             )
             self.lbl_rec_status.setText("Status: Recording...")
 
-    def _open_region_selector(self):
-        self.region_selector = RegionSelector()
-        self.region_selector.region_selected.connect(self._on_region_selected)
-        self.region_selector.show()
+    def open_snip_overlay_for_recording(self):
+        if self.snip_overlay is not None:
+            self.snip_overlay.close()
+        self.snip_overlay = SnipOverlay()
+        self.snip_overlay.snip_completed.connect(self._on_region_for_recording)
+        self.snip_overlay.cancelled.connect(self._on_snip_cancelled)
+        self.snip_overlay.showFullScreen()
 
-    def _on_region_selected(self, rect: QRect):
-        action = self._pending_region_action
-        self._pending_region_action = None
-
-        if action == "screenshot":
-            mode = self._get_selected_mode()
-            # For region screenshots, force region mode regardless of radio selection
-            worker = ScreenshotWorker(mode="region", monitor_index=0, region=rect)
-            worker.finished.connect(self._on_screenshot_finished)
-            worker.start()
-            self.statusBar().showMessage("Capturing selected region...")
-        elif action == "recording":
-            if self.recording_worker._recording:
-                self.recording_worker.stop()
-                self.btn_record.setText("⏺ Start Recording")
-                self.btn_record.setStyleSheet(
-                    "QPushButton { background: #f44336; color: white; font-weight: bold; border-radius: 6px; padding: 10px; font-size: 14px; }"
-                    "QPushButton:hover { background: #d32f2f; }"
-                )
-                self.lbl_rec_status.setText("Status: Stopping...")
-            else:
-                self.recording_worker.start_recording(mode="region", monitor_index=0, region=rect)
-                self.btn_record.setText("⏹ Stop Recording")
-                self.btn_record.setStyleSheet(
-                    "QPushButton { background: #4CAF50; color: white; font-weight: bold; border-radius: 6px; padding: 10px; font-size: 14px; }"
-                    "QPushButton:hover { background: #43a047; }"
-                )
-                self.lbl_rec_status.setText("Status: Recording (region)...")
+    def _on_region_for_recording(self, rect: QRect, mode: str):
+        if self.recording_worker._recording:
+            self.recording_worker.stop()
+            self.btn_record.setText("⏺ Start Recording")
+            self.btn_record.setStyleSheet(
+                "QPushButton { background: #f44336; color: white; font-weight: bold; border-radius: 6px; padding: 10px; font-size: 14px; }"
+                "QPushButton:hover { background: #d32f2f; }"
+            )
+            self.lbl_rec_status.setText("Status: Stopping...")
+        else:
+            self.recording_worker.start_recording(mode="region", monitor_index=0, region=rect)
+            self.btn_record.setText("⏹ Stop Recording")
+            self.btn_record.setStyleSheet(
+                "QPushButton { background: #4CAF50; color: white; font-weight: bold; border-radius: 6px; padding: 10px; font-size: 14px; }"
+                "QPushButton:hover { background: #43a047; }"
+            )
+            self.lbl_rec_status.setText("Status: Recording (region)...")
 
     # ---------- callbacks ----------
-    def _on_screenshot_finished(self, path, message):
-        self.statusBar().showMessage(message, 5000)
-        if path:
-            self.tray.showMessage("Screenshot Saved", message, QSystemTrayIcon.Information, 3000)
-
     def _on_recording_status(self, status):
         self.lbl_rec_status.setText(f"Status: {status}")
         self.statusBar().showMessage(f"Recording {status}", 3000)
@@ -602,9 +759,9 @@ class ScreenToolWindow(QMainWindow):
         show_action.triggered.connect(self.show)
         menu.addAction(show_action)
 
-        ss_action = QAction("Screenshot (Win+Shift+S)", self)
-        ss_action.triggered.connect(lambda: self.capture_screenshot())
-        menu.addAction(ss_action)
+        snip_action = QAction("Snipping Tool (Win+Shift+S)", self)
+        snip_action.triggered.connect(self.open_snip_overlay)
+        menu.addAction(snip_action)
 
         rec_action = QAction("Toggle Recording (Win+Shift+R)", self)
         rec_action.triggered.connect(self.toggle_recording)
@@ -631,7 +788,7 @@ class ScreenToolWindow(QMainWindow):
         self.hide()
         self.tray.showMessage(
             "Screen Tool",
-            "Still running in tray. Win+Shift+S = Screenshot  |  Win+Shift+R = Record",
+            "Still running in tray. Win+Shift+S = Snip  |  Win+Shift+R = Record",
             QSystemTrayIcon.Information, 3000
         )
 
@@ -671,7 +828,6 @@ class HotkeyListener(QThread):
 def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-
     app.setStyle("Fusion")
 
     missing = []

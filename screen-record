@@ -1,8 +1,13 @@
 #!/bin/bash
 # ============================================================
-# screen-record - Toggle screen recording on/off
-# Win + Shift + R -> Start/Stop screen recording
+# screen-record - Toggle Screen Recording
+# Bound to: Win + Shift + R via xbindkeys
+# First press: opens snip overlay to select region, then starts recording
+# Subsequent presses: toggles start/stop using saved region
 # ============================================================
+export DISPLAY="${DISPLAY:-:0}"
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+
 set -euo pipefail
 
 DIR="$HOME/Videos/ScreenRecordings"
@@ -10,35 +15,44 @@ PIDFILE="$HOME/.config/screen-tool/recorder.pid"
 LOGFILE="$HOME/.config/screen-tool/recorder.log"
 CONFIG_FILE="$HOME/.config/screen-tool/record-config.json"
 REGION_FILE="/tmp/screen-tool-region.json"
+
 mkdir -p "$DIR" "$(dirname "$PIDFILE")"
 
 log() {
-    echo "[$(date '+%H:%M:%S')] $*" >> "$LOGFILE"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOGFILE"
 }
 
-# ---------- STOP RECORDING ----------
+# ============================================================
+# STOP RECORDING
+# ============================================================
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     PID=$(cat "$PIDFILE")
-    log "Stopping recording PID=$PID"
+    log "STOPPING recording PID=$PID"
     kill "$PID" 2>/dev/null || true
     sleep 2
-    kill -9 "$PID" 2>/dev/null || true
+    # Force kill if still running
+    if kill -0 "$PID" 2>/dev/null; then
+        kill -9 "$PID" 2>/dev/null || true
+    fi
     rm -f "$PIDFILE"
 
     FILE=$(ls -t "$DIR"/*.mp4 2>/dev/null | head -1)
     if [ -n "$FILE" ]; then
         printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
         notify-send "🛑 Recording Stopped" "$(basename "$FILE")" -i "$FILE" -t 5000 2>/dev/null || true
-        log "Saved: $FILE"
+        log "SAVED: $FILE"
     else
         notify-send "🛑 Recording Stopped" "No file found" -t 3000 2>/dev/null || true
+        log "STOPPED but no file found"
     fi
     echo "Recording stopped."
     exit 0
 fi
 
-# ---------- START RECORDING ----------
-log "Starting recording..."
+# ============================================================
+# START RECORDING
+# ============================================================
+log "STARTING recording..."
 
 # Clean up previous region file
 rm -f "$REGION_FILE"
@@ -48,8 +62,8 @@ pkill -f "snip.py" 2>/dev/null || true
 
 # Check if we have a saved region config
 USE_SAVED=0
-SAVED_MODE=""
-SAVED_X=0 SAVED_Y=0 SAVED_W=0 SAVED_H=0
+SAVED_MODE="monitor"
+SAVED_X=0 SAVED_Y=0 SAVED_W=1920 SAVED_H=1080
 
 if [ -f "$CONFIG_FILE" ]; then
     SAVED_MODE=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('mode','monitor'))" 2>/dev/null || echo "monitor")
@@ -58,15 +72,17 @@ if [ -f "$CONFIG_FILE" ]; then
     SAVED_W=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('w',1920))" 2>/dev/null || echo "1920")
     SAVED_H=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('h',1080))" 2>/dev/null || echo "1080")
     USE_SAVED=1
+    log "Using saved config: mode=$SAVED_MODE x=$SAVED_X y=$SAVED_Y w=$SAVED_W h=$SAVED_H"
 fi
 
 # If no saved config, open snip overlay to select region
 if [ "$USE_SAVED" = "0" ]; then
+    log "Opening snip overlay for region selection..."
     python3 /home/akashbiswas/screen-tools/snip.py
 
     if [ ! -f "$REGION_FILE" ]; then
         notify-send "❌ Recording Cancelled" "No area selected" -t 3000 2>/dev/null || true
-        log "Cancelled: no region selected"
+        log "CANCELLED: no region selected"
         exit 0
     fi
 
@@ -82,11 +98,12 @@ import json
 d = {'mode': '$SAVED_MODE', 'x': $SAVED_X, 'y': $SAVED_Y, 'w': $SAVED_W, 'h': $SAVED_H}
 json.dump(d, open('$CONFIG_FILE', 'w'))
 "
+    log "Saved config: mode=$SAVED_MODE x=$SAVED_X y=$SAVED_Y w=$SAVED_W h=$SAVED_H"
 
     rm -f "$REGION_FILE"
 fi
 
-# Determine geometry
+# Determine ffmpeg geometry
 if [ "$SAVED_MODE" = "fullscreen" ]; then
     read -r WW HH < <(xdotool getdisplaygeometry | awk '{print $1, $2}')
     FFMPEG_W=$WW
@@ -119,11 +136,11 @@ ffmpeg -y \
     -c:v libx264 \
     -preset ultrafast \
     -crf 23 \
-    "$FILE" >"$LOGFILE" 2>&1 &
+    "$FILE" >"$LOGFILE.ffmpeg" 2>&1 &
 
 FFMPEG_PID=$!
 echo "$FFMPEG_PID" > "$PIDFILE"
 
 notify-send "🎥 Recording Started" "$(basename "$FILE")" -i "camera-video" -t 5000 2>/dev/null || true
 echo "Recording started: $FILE"
-log "Started PID=$FFMPEG_PID"
+log "STARTED PID=$FFMPEG_PID geometry=${FFMPEG_W}x${FFMPEG_H}@${FFMPEG_X},${FFMPEG_Y}"

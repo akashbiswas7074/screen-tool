@@ -1,12 +1,16 @@
 #!/bin/bash
 # ============================================================
-# screen-shot - Windows-style Snipping Tool overlay
+# screen-shot - Windows-style Snipping Tool
 # Bound to: Win + Shift + S via xbindkeys
+# Captures selected region, saves to ~/Pictures/Screenshots/, copies to clipboard
 # ============================================================
+export DISPLAY="${DISPLAY:-:0}"
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+
 set -euo pipefail
 
-REGION_FILE="/tmp/screen-tool-region.json"
 DIR="$HOME/Pictures/Screenshots"
+REGION_FILE="/tmp/screen-tool-region.json"
 mkdir -p "$DIR"
 
 # Clean up any previous region file
@@ -15,12 +19,11 @@ rm -f "$REGION_FILE"
 # Kill any existing snip process
 pkill -f "snip.py" 2>/dev/null || true
 
-# Launch the snipping overlay and wait for user selection
+# Launch snipping overlay for region selection
 python3 /home/akashbiswas/screen-tools/snip.py
 
-# Check if a region was selected
 if [ ! -f "$REGION_FILE" ]; then
-    notify-send "Screenshot Cancelled" "No area selected" -t 3000 2>/dev/null || true
+    notify-send "❌ Screenshot Cancelled" "No area selected" -t 3000 2>/dev/null || true
     exit 0
 fi
 
@@ -38,27 +41,34 @@ FILE="$DIR/screenshot_$(date +%Y%m%d_%H%M%S).png"
 # Capture the selected region
 python3 -c "
 from PIL import ImageGrab
+import subprocess
 import sys
-if '$MODE' == 'fullscreen':
+
+mode = '$MODE'
+x = $X
+y = $Y
+w = $W
+h = $H
+
+if mode == 'fullscreen':
     img = ImageGrab.grab()
-elif '$MODE' == 'window':
-    # Window mode: capture active window using xdotool geometry
-    import subprocess
+elif mode == 'window':
     result = subprocess.run(['xdotool', 'getactivewindow', 'getwindowgeometry', '--shell'],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, timeout=5)
     env = {}
     for line in result.stdout.strip().splitlines():
         if '=' in line:
             k, v = line.split('=', 1)
             env[k] = v
-    left = int(env.get('X', 0))
-    top = int(env.get('Y', 0))
-    width = int(env.get('WIDTH', 800))
-    height = int(env.get('HEIGHT', 600))
+    left = int(env.get('X', x))
+    top = int(env.get('Y', y))
+    width = int(env.get('WIDTH', w))
+    height = int(env.get('HEIGHT', h))
     img = ImageGrab.grab(bbox=(left, top, left + width, top + height))
 else:
     # Rectangular mode
-    img = ImageGrab.grab(bbox=($X, $Y, $X + $W, $Y + $H))
+    img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+
 img.save('$FILE', 'PNG')
 print('$FILE')
 "
@@ -70,6 +80,6 @@ xclip -selection clipboard -t image/png -i "$FILE" 2>/dev/null || true
 printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
 
 # Notify
-notify-send "Screenshot Saved" "$FILE" -i "$FILE" -t 3000 2>/dev/null || true
+notify-send "📷 Screenshot Saved" "$(basename "$FILE")" -i "$FILE" -t 5000 2>/dev/null || true
 
 echo "$FILE"

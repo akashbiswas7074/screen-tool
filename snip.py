@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 # ============================================================
-# snip.py - Windows-style Snipping Tool overlay
-# Writes selected region to /tmp/screen-tool-region.json
-# Auto-quits after 60 seconds if no selection made
+# snip.py - Windows-style Snipping Overlay
+# Shows fullscreen dimmed overlay with floating toolbar
+# User drags to select region, or clicks a mode button
+# Writes result to /tmp/screen-tool-region.json
 # ============================================================
 
 import sys
 import json
+import os
 from pathlib import Path
+
+# Ensure display is set
+if not os.environ.get("DISPLAY"):
+    os.environ["DISPLAY"] = ":0"
+
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Qt
 from screen_tool import SnipOverlay
 
 REGION_FILE = Path("/tmp/screen-tool-region.json")
@@ -44,9 +51,15 @@ def on_timeout():
 
 overlay.snip_completed.connect(on_completed)
 overlay.cancelled.connect(on_cancelled)
-overlay.showFullScreen()
 
-# Auto-quit after 60 seconds if user doesn't select anything
+# Show the overlay fullscreen
+overlay.showFullScreen()
+overlay.raise_()
+overlay.activateWindow()
+overlay.setFocus(Qt.ActiveWindowFocusReason)
+app.processEvents()
+
+# Auto-quit after 60 seconds if no selection
 QTimer.singleShot(60000, on_timeout)
 
 sys.exit(app.exec())

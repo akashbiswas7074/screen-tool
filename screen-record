@@ -2,8 +2,9 @@
 # ============================================================
 # screen-record - Toggle Screen Recording
 # Bound to: Win + Shift + R via xbindkeys
-# First press: opens snip overlay to select region, then starts recording
-# Subsequent presses: toggles start/stop using saved region
+# First press: opens snip overlay to select region, starts recording
+# Second press: stops recording
+# Third press: opens snip overlay again, starts recording (new area)
 # ============================================================
 export DISPLAY="${DISPLAY:-:0}"
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
@@ -13,7 +14,6 @@ set -euo pipefail
 DIR="$HOME/Videos/ScreenRecordings"
 PIDFILE="$HOME/.config/screen-tool/recorder.pid"
 LOGFILE="$HOME/.config/screen-tool/recorder.log"
-CONFIG_FILE="$HOME/.config/screen-tool/record-config.json"
 REGION_FILE="/tmp/screen-tool-region.json"
 
 mkdir -p "$DIR" "$(dirname "$PIDFILE")"
@@ -30,7 +30,6 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     log "STOPPING recording PID=$PID"
     kill "$PID" 2>/dev/null || true
     sleep 2
-    # Force kill if still running
     if kill -0 "$PID" 2>/dev/null; then
         kill -9 "$PID" 2>/dev/null || true
     fi
@@ -43,7 +42,6 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
         log "SAVED: $FILE"
     else
         notify-send "🛑 Recording Stopped" "No file found" -t 3000 2>/dev/null || true
-        log "STOPPED but no file found"
     fi
     echo "Recording stopped."
     exit 0
@@ -54,73 +52,56 @@ fi
 # ============================================================
 log "STARTING recording..."
 
-# Clean up previous region file
 rm -f "$REGION_FILE"
-
-# Kill any existing snip process
 pkill -f "snip.py" 2>/dev/null || true
 
-# Check if we have a saved region config
-USE_SAVED=0
-SAVED_MODE="monitor"
-SAVED_X=0 SAVED_Y=0 SAVED_W=1920 SAVED_H=1080
+# Always open snip overlay to select region
+log "Opening snip overlay for region selection..."
+python3 /home/akashbiswas/screen-tools/snip.py &
 
-if [ -f "$CONFIG_FILE" ]; then
-    SAVED_MODE=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('mode','monitor'))" 2>/dev/null || echo "monitor")
-    SAVED_X=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('x',0))" 2>/dev/null || echo "0")
-    SAVED_Y=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('y',0))" 2>/dev/null || echo "0")
-    SAVED_W=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('w',1920))" 2>/dev/null || echo "1920")
-    SAVED_H=$(python3 -c "import json; d=json.load(open('$CONFIG_FILE')); print(d.get('h',1080))" 2>/dev/null || echo "1080")
-    USE_SAVED=1
-    log "Using saved config: mode=$SAVED_MODE x=$SAVED_X y=$SAVED_Y w=$SAVED_W h=$SAVED_H"
-fi
-
-# If no saved config, open snip overlay to select region
-if [ "$USE_SAVED" = "0" ]; then
-    log "Opening snip overlay for region selection..."
-    python3 /home/akashbiswas/screen-tools/snip.py
-
-    if [ ! -f "$REGION_FILE" ]; then
-        notify-send "❌ Recording Cancelled" "No area selected" -t 3000 2>/dev/null || true
-        log "CANCELLED: no region selected"
-        exit 0
+# Wait for region file (up to 30 seconds)
+for i in $(seq 1 60); do
+    if [ -f "$REGION_FILE" ]; then
+        break
     fi
+    sleep 0.5
+done
 
-    SAVED_MODE=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['mode'])")
-    SAVED_X=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['x'])")
-    SAVED_Y=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['y'])")
-    SAVED_W=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['w'])")
-    SAVED_H=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['h'])")
-
-    # Save for next time
-    python3 -c "
-import json
-d = {'mode': '$SAVED_MODE', 'x': $SAVED_X, 'y': $SAVED_Y, 'w': $SAVED_W, 'h': $SAVED_H}
-json.dump(d, open('$CONFIG_FILE', 'w'))
-"
-    log "Saved config: mode=$SAVED_MODE x=$SAVED_X y=$SAVED_Y w=$SAVED_W h=$SAVED_H"
-
-    rm -f "$REGION_FILE"
+if [ ! -f "$REGION_FILE" ]; then
+    notify-send "❌ Recording Cancelled" "No area selected or timed out" -t 3000 2>/dev/null || true
+    log "CANCELLED: no region selected"
+    exit 0
 fi
 
-# Determine ffmpeg geometry
-if [ "$SAVED_MODE" = "fullscreen" ]; then
+# Read region data
+MODE=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['mode'])")
+X=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['x'])")
+Y=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['y'])")
+W=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['w'])")
+H=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['h'])")
+
+rm -f "$REGION_FILE"
+
+log "Selected region: mode=$MODE x=$X y=$Y w=$W h=$H"
+
+# Determine geometry
+if [ "$MODE" = "fullscreen" ]; then
     read -r WW HH < <(xdotool getdisplaygeometry | awk '{print $1, $2}')
     FFMPEG_W=$WW
     FFMPEG_H=$HH
     FFMPEG_X=0
     FFMPEG_Y=0
-elif [ "$SAVED_MODE" = "window" ]; then
+elif [ "$MODE" = "window" ]; then
     eval $(xdotool getactivewindow getwindowgeometry --shell)
     FFMPEG_X=$X
     FFMPEG_Y=$Y
     FFMPEG_W=$WIDTH
     FFMPEG_H=$HEIGHT
 else
-    FFMPEG_X=$SAVED_X
-    FFMPEG_Y=$SAVED_Y
-    FFMPEG_W=$SAVED_W
-    FFMPEG_H=$SAVED_H
+    FFMPEG_X=$X
+    FFMPEG_Y=$Y
+    FFMPEG_W=$W
+    FFMPEG_H=$H
 fi
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)

@@ -98,9 +98,11 @@ class SnipOverlay(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.SubWindow)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, False)
         self.setCursor(Qt.CrossCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
 
         screen = QApplication.primaryScreen()
         geom = screen.geometry()
@@ -115,8 +117,8 @@ class SnipOverlay(QWidget):
         # Build the floating toolbar
         self._build_toolbar()
 
-        # Timer to position toolbar at top center after show
-        QTimer.singleShot(100, self._position_toolbar)
+        # Position toolbar immediately
+        QTimer.singleShot(50, self._position_toolbar)
 
     def _build_toolbar(self):
         self.toolbar = QFrame(self)
@@ -189,7 +191,7 @@ class SnipOverlay(QWidget):
         self.btn_close.clicked.connect(self._cancel)
         layout.addWidget(self.btn_close)
 
-        self.toolbar.hide()
+        self.toolbar.show()
 
     def _position_toolbar(self):
         # Center the toolbar at the top of the screen
@@ -274,8 +276,8 @@ class SnipOverlay(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        # Dark overlay
-        painter.fillRect(self.rect(), QColor(0, 0, 0, 90))
+        # Dark overlay - more visible
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 120))
 
         if self._mode == "rect" and (self._selecting or not self._rect.isNull()):
             # Clear the selection area

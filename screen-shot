@@ -1,8 +1,7 @@
 #!/bin/bash
 # ============================================================
-# screen-shot - Windows-style Snipping Tool
+# screen-shot - Capture screen area and copy to clipboard
 # Bound to: Win + Shift + S via xbindkeys
-# Captures selected region, saves to ~/Pictures/Screenshots/, copies to clipboard
 # ============================================================
 export DISPLAY="${DISPLAY:-:0}"
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
@@ -13,21 +12,27 @@ DIR="$HOME/Pictures/Screenshots"
 REGION_FILE="/tmp/screen-tool-region.json"
 mkdir -p "$DIR"
 
-# Clean up any previous region file
+# Clean up
 rm -f "$REGION_FILE"
-
-# Kill any existing snip process
 pkill -f "snip.py" 2>/dev/null || true
 
-# Launch snipping overlay for region selection
-python3 /home/akashbiswas/screen-tools/snip.py
+# Launch snipping overlay
+python3 /home/akashbiswas/screen-tools/snip.py &
+
+# Wait for region file (up to 30 seconds)
+for i in $(seq 1 60); do
+    if [ -f "$REGION_FILE" ]; then
+        break
+    fi
+    sleep 0.5
+done
 
 if [ ! -f "$REGION_FILE" ]; then
-    notify-send "❌ Screenshot Cancelled" "No area selected" -t 3000 2>/dev/null || true
+    notify-send "❌ Screenshot Cancelled" "No area selected or timed out" -t 3000 2>/dev/null || true
     exit 0
 fi
 
-# Read region data
+# Read region
 MODE=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['mode'])")
 X=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['x'])")
 Y=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['y'])")
@@ -38,48 +43,27 @@ rm -f "$REGION_FILE"
 
 FILE="$DIR/screenshot_$(date +%Y%m%d_%H%M%S).png"
 
-# Capture the selected region
 python3 -c "
 from PIL import ImageGrab
 import subprocess
-import sys
-
 mode = '$MODE'
-x = $X
-y = $Y
-w = $W
-h = $H
-
+x = $X; y = $Y; w = $W; h = $H
 if mode == 'fullscreen':
     img = ImageGrab.grab()
 elif mode == 'window':
-    result = subprocess.run(['xdotool', 'getactivewindow', 'getwindowgeometry', '--shell'],
-                          capture_output=True, text=True, timeout=5)
-    env = {}
-    for line in result.stdout.strip().splitlines():
-        if '=' in line:
-            k, v = line.split('=', 1)
-            env[k] = v
-    left = int(env.get('X', x))
-    top = int(env.get('Y', y))
-    width = int(env.get('WIDTH', w))
-    height = int(env.get('HEIGHT', h))
-    img = ImageGrab.grab(bbox=(left, top, left + width, top + height))
+    r = subprocess.run(['xdotool','getactivewindow','getwindowgeometry','--shell'],capture_output=True,text=True,timeout=5)
+    e={}
+    for l in r.stdout.strip().splitlines():
+        if '=' in l: k,v=l.split('=',1); e[k]=v
+    img = ImageGrab.grab(bbox=(int(e.get('X',x)),int(e.get('Y',y)),int(e.get('X',x))+int(e.get('WIDTH',w)),int(e.get('Y',y))+int(e.get('HEIGHT',h))))
 else:
-    # Rectangular mode
-    img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
-
-img.save('$FILE', 'PNG')
-print('$FILE')
+    img = ImageGrab.grab(bbox=(x, y, x+w, y+h))
+img.save('$FILE','PNG')
 "
 
-# Copy image to clipboard
+# Copy to clipboard
 xclip -selection clipboard -t image/png -i "$FILE" 2>/dev/null || true
-
-# Copy file path to clipboard
 printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
 
-# Notify
 notify-send "📷 Screenshot Saved" "$(basename "$FILE")" -i "$FILE" -t 5000 2>/dev/null || true
-
 echo "$FILE"

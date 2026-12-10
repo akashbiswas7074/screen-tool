@@ -37,6 +37,9 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 
     FILE=$(ls -t "$DIR"/*.mp4 2>/dev/null | head -1)
     if [ -n "$FILE" ]; then
+        # Copy file:// URI as gnome-copied-files (works in file managers when pasted)
+        printf 'file://%s\n' "$FILE" | xclip -selection clipboard -t "x-special/gnome-copied-files" 2>/dev/null || true
+        # Also copy plain path as text
         printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
         notify-send "🛑 Recording Stopped" "$(basename "$FILE")" -i "$FILE" -t 5000 2>/dev/null || true
         log "SAVED: $FILE"

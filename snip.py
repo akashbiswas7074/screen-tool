@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # ============================================================
 # snip.py - Windows-style Snipping Tool overlay
-# Runs as standalone process. Saves selected region to temp file.
+# Writes selected region to /tmp/screen-tool-region.json
+# Auto-quits after 60 seconds if no selection made
 # ============================================================
 
 import sys
 import json
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QTimer
 from screen_tool import SnipOverlay
 
 REGION_FILE = Path("/tmp/screen-tool-region.json")
@@ -35,8 +37,16 @@ def on_cancelled():
     app.quit()
 
 
+def on_timeout():
+    REGION_FILE.unlink(missing_ok=True)
+    app.quit()
+
+
 overlay.snip_completed.connect(on_completed)
 overlay.cancelled.connect(on_cancelled)
 overlay.showFullScreen()
+
+# Auto-quit after 60 seconds if user doesn't select anything
+QTimer.singleShot(60000, on_timeout)
 
 sys.exit(app.exec())

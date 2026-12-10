@@ -1,0 +1,13 @@
+# ============================================================
+# xbindkeys configuration
+# Win + Shift + S  ->  Screenshot
+# Win + Shift + R  ->  Toggle Screen Recording
+# ============================================================
+
+# Screenshot: Win + Shift + S
+"/home/akashbiswas/.local/bin/screen-shot"
+  Mod4 + Shift + s
+
+# Screen Recording toggle: Win + Shift + R
+"/home/akashbiswas/.local/bin/screen-record"
+  Mod4 + Shift + r

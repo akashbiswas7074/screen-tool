@@ -1,0 +1,53 @@
+#!/bin/bash
+# ============================================================
+# screen-record - Toggle screen recording on/off
+# Bound to: Win + Shift + R via xbindkeys
+# ============================================================
+set -euo pipefail
+
+DIR="$HOME/Videos/ScreenRecordings"
+PIDFILE="$HOME/.config/screen-tool/recorder.pid"
+LOGFILE="$HOME/.config/screen-tool/recorder.log"
+mkdir -p "$DIR" "$(dirname "$PIDFILE")"
+
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    # === STOP RECORDING ===
+    PID=$(cat "$PIDFILE")
+    kill "$PID" 2>/dev/null || true
+    sleep 1
+    kill -9 "$PID" 2>/dev/null || true
+    rm -f "$PIDFILE"
+
+    # Find the most recent recording file
+    FILE=$(ls -t "$DIR"/*.mp4 2>/dev/null | head -1)
+    if [ -n "$FILE" ]; then
+        printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
+        notify-send "Recording Stopped" "$FILE" -t 3000 2>/dev/null || true
+        echo "Stopped: $FILE"
+    else
+        notify-send "Recording Stopped" "No file found" -t 3000 2>/dev/null || true
+        echo "Stopped (no file)"
+    fi
+else
+    # === START RECORDING ===
+    FILE="$DIR/recording_$(date +%Y%m%d_%H%M%S).mp4"
+
+    # Get screen dimensions
+    read -r W H < <(xdotool getdisplaygeometry | awk '{print $1, $2}')
+
+    ffmpeg -y \
+        -f x11grab \
+        -framerate 30 \
+        -video_size "${W}x${H}" \
+        -i :0.0 \
+        -c:v libx264 \
+        -preset ultrafast \
+        -crf 23 \
+        "$FILE" >"$LOGFILE" 2>&1 &
+
+    FFMPEG_PID=$!
+    echo "$FFMPEG_PID" > "$PIDFILE"
+
+    notify-send "Recording Started" "$FILE" -t 3000 2>/dev/null || true
+    echo "Started: $FILE (PID $FFMPEG_PID)"
+fi

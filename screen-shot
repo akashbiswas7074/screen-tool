@@ -1,0 +1,31 @@
+#!/bin/bash
+# ============================================================
+# screen-shot - Take a screenshot and copy to clipboard
+# Bound to: Win + Shift + S via xbindkeys
+# ============================================================
+set -euo pipefail
+
+DIR="$HOME/Pictures/Screenshots"
+mkdir -p "$DIR"
+
+FILE="$DIR/screenshot_$(date +%Y%m%d_%H%M%S).png"
+
+# Capture entire screen using PIL (more reliable than import)
+python3 -c "
+from PIL import ImageGrab
+import sys
+img = ImageGrab.grab()
+img.save('$FILE')
+print('$FILE')
+"
+
+# Copy image to clipboard
+xclip -selection clipboard -t image/png -i "$FILE" 2>/dev/null || true
+
+# Copy file path to clipboard
+printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
+
+# Notify
+notify-send "Screenshot Saved" "$FILE" -i "$FILE" -t 3000 2>/dev/null || true
+
+echo "$FILE"

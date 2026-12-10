@@ -1,13 +1,14 @@
 #!/bin/bash
 # ============================================================
 # screen-record - Toggle screen recording on/off
-# Bound to: Win + Shift + R via xbindkeys
+# Win + Shift + R -> Opens snipping overlay to select region, then records
 # ============================================================
 set -euo pipefail
 
 DIR="$HOME/Videos/ScreenRecordings"
 PIDFILE="$HOME/.config/screen-tool/recorder.pid"
 LOGFILE="$HOME/.config/screen-tool/recorder.log"
+REGION_FILE="/tmp/screen-tool-region.json"
 mkdir -p "$DIR" "$(dirname "$PIDFILE")"
 
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
@@ -18,7 +19,6 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     kill -9 "$PID" 2>/dev/null || true
     rm -f "$PIDFILE"
 
-    # Find the most recent recording file
     FILE=$(ls -t "$DIR"/*.mp4 2>/dev/null | head -1)
     if [ -n "$FILE" ]; then
         printf '%s' "$FILE" | xclip -selection clipboard 2>/dev/null || true
@@ -30,16 +30,58 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     fi
 else
     # === START RECORDING ===
-    FILE="$DIR/recording_$(date +%Y%m%d_%H%M%S).mp4"
+    # Clean up previous region file
+    rm -f "$REGION_FILE"
 
-    # Get screen dimensions
-    read -r W H < <(xdotool getdisplaygeometry | awk '{print $1, $2}')
+    # Kill any existing snip process
+    pkill -f "snip.py" 2>/dev/null || true
+
+    # Launch snipping overlay for region selection
+    python3 /home/akashbiswas/screen-tools/snip.py
+
+    if [ ! -f "$REGION_FILE" ]; then
+        notify-send "Recording Cancelled" "No area selected" -t 3000 2>/dev/null || true
+        exit 0
+    fi
+
+    MODE=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['mode'])")
+    X=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['x'])")
+    Y=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['y'])")
+    W=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['w'])")
+    H=$(python3 -c "import json; print(json.load(open('$REGION_FILE'))['h'])")
+
+    rm -f "$REGION_FILE"
+
+    TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+    FILE="$DIR/recording_${TIMESTAMP}.mp4"
+
+    if [ "$MODE" = "fullscreen" ]; then
+        # Fullscreen recording
+        read -r WW HH < <(xdotool getdisplaygeometry | awk '{print $1, $2}')
+        FFMPEG_W=$WW
+        FFMPEG_H=$HH
+        FFMPEG_X=0
+        FFMPEG_Y=0
+    elif [ "$MODE" = "window" ]; then
+        # Window recording - get active window geometry
+        eval $(xdotool getactivewindow getwindowgeometry --shell)
+        FFMPEG_X=$X
+        FFMPEG_Y=$Y
+        FFMPEG_W=$WIDTH
+        FFMPEG_H=$HEIGHT
+    else
+        # Rectangular region
+        FFMPEG_X=$X
+        FFMPEG_Y=$Y
+        FFMPEG_W=$W
+        FFMPEG_H=$H
+    fi
 
     ffmpeg -y \
         -f x11grab \
         -framerate 30 \
-        -video_size "${W}x${H}" \
-        -i :0.0 \
+        -video_size "${FFMPEG_W}x${FFMPEG_H}" \
+        -i ":${FFMPEG_X},${FFMPEG_Y}" \
         -c:v libx264 \
         -preset ultrafast \
         -crf 23 \
@@ -49,5 +91,5 @@ else
     echo "$FFMPEG_PID" > "$PIDFILE"
 
     notify-send "Recording Started" "$FILE" -t 3000 2>/dev/null || true
-    echo "Started: $FILE (PID $FFMPEG_PID)"
+    echo "Started: $FILE (PID $FFMPEG_PID) ${FFMPEG_W}x${FFMPEG_H}@${FFMPEG_X},${FFMPEG_Y}"
 fi

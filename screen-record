@@ -113,7 +113,7 @@ ffmpeg -y \
     -f x11grab \
     -framerate 30 \
     -video_size "${FFMPEG_W}x${FFMPEG_H}" \
-    -i ":${FFMPEG_X},${FFMPEG_Y}" \
+    -i ":0.0+${FFMPEG_X},${FFMPEG_Y}" \
     -c:v libx264 \
     -preset ultrafast \
     -crf 23 \
